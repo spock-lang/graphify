@@ -598,13 +598,15 @@ def extract_markdown(path: Path) -> dict:
     # Pre-scan reference definitions so a use can resolve to a definition that
     # appears later in the document (#4804). Fenced code blocks are skipped.
     ref_defs: dict[str, str] = {}
-    _in_fence = False
+    _pre_fence: "tuple[str, int] | None" = None
     for _line in lines:
-        _stripped = _line.strip()
-        if _stripped.startswith("```"):
-            _in_fence = not _in_fence
+        if _pre_fence is not None:
+            if _fence_closes(_line, _pre_fence):
+                _pre_fence = None
             continue
-        if _in_fence:
+        _opened = _fence_open(_line)
+        if _opened is not None:
+            _pre_fence = _opened
             continue
         _ref_def = _MD_REF_DEF_RE.match(_line)
         if _ref_def:
@@ -771,17 +773,19 @@ def extract_markdown(path: Path) -> dict:
             add_edge(parent, h_nid, "contains", line_num)
 
             heading_stack.append((level, h_nid))
-            # Links in the heading itself belong to this heading.
-            for m in _MD_INLINE_LINK_RE.finditer(title):
+            # Links in the heading itself belong to this heading; strip inline
+            # code spans so backtick-quoted examples do not emit phantom links.
+            title_prose = _MD_CODE_SPAN_RE.sub("", title)
+            for m in _MD_INLINE_LINK_RE.finditer(title_prose):
                 add_link(m.group(1) or m.group(2), line_num, owner=h_nid)
-            for m in _MD_REF_LINK_RE.finditer(title):
+            for m in _MD_REF_LINK_RE.finditer(title_prose):
                 _text, _label = m.group(1), m.group(2)
                 _label = _label or _text
                 if _label in ref_defs:
                     add_link(ref_defs[_label], line_num, owner=h_nid)
-            for m in _MD_WIKILINK_RE.finditer(title):
+            for m in _MD_WIKILINK_RE.finditer(title_prose):
                 add_link(m.group(1), line_num, owner=h_nid, wikilink=True)
-            for m in _MD_IMAGE_RE.finditer(title):
+            for m in _MD_IMAGE_RE.finditer(title_prose):
                 add_image_link(m.group(1) or m.group(2), line_num, owner=h_nid)
             # A code span in the heading itself is that heading's mention.
             for m in _MD_CODE_SPAN_RE.finditer(title):
@@ -791,16 +795,17 @@ def extract_markdown(path: Path) -> dict:
         # Body prose: links and code spans belong to the enclosing heading
         # (the page when the text precedes the first heading).
         owner = heading_stack[-1][1] if heading_stack else file_nid
-        for m in _MD_INLINE_LINK_RE.finditer(line_text):
+        prose_line = _MD_CODE_SPAN_RE.sub("", line_text)
+        for m in _MD_INLINE_LINK_RE.finditer(prose_line):
             add_link(m.group(1) or m.group(2), line_num, owner=owner)
-        for m in _MD_REF_LINK_RE.finditer(line_text):
+        for m in _MD_REF_LINK_RE.finditer(prose_line):
             _text, _label = m.group(1), m.group(2)
             _label = _label or _text
             if _label in ref_defs:
                 add_link(ref_defs[_label], line_num, owner=owner)
-        for m in _MD_WIKILINK_RE.finditer(line_text):
+        for m in _MD_WIKILINK_RE.finditer(prose_line):
             add_link(m.group(1), line_num, owner=owner, wikilink=True)
-        for m in _MD_IMAGE_RE.finditer(line_text):
+        for m in _MD_IMAGE_RE.finditer(prose_line):
             add_image_link(m.group(1) or m.group(2), line_num, owner=owner)
         ref_def = _MD_REF_DEF_RE.match(line_text)
         if ref_def:
